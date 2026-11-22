@@ -86,7 +86,17 @@ typedef enum relevo_trap_result {
 } relevo_trap_result;
 
 /* Functions the host provides. All are optional (NULL). They run on the
- * thread that called relevo_run() and must not call relevo_run() again. */
+ * thread that called relevo_run().
+ *
+ * line_a and line_f may call relevo_run() again (a nested run: the host runs
+ * 68k code from a native function, as an Amiga hook or callback). The nested
+ * run starts from the registers as they are; when it returns, the state of
+ * the run around it (its budget, the instruction it is in) is put back, and
+ * the registers are as the nested run left them, for the host to restore.
+ * RELEVO_TRAP_STOP and relevo_request_stop() end the innermost run. The host
+ * limits the depth (each level takes stack). read, write and reset must not
+ * call relevo_run(): from read and write it returns RELEVO_BAD_NESTING
+ * without running. */
 typedef struct relevo_host {
     void *ctx;  /* passed back to every function */
 
@@ -160,6 +170,11 @@ typedef struct relevo_code_memory {
  * return address of the code it calls, and gets control back when that code
  * returns. This is what Emu68 does. Off by default. */
 #define RELEVO_OPT_EXIT_ON_PC_ZERO (1u << 0)
+/* The memory block is at the host's own address 0: the 68k address `a` is
+ * the host address `a` (a host that maps the 68k memory at the bottom of its
+ * address space, as an Amiga emulator in its own process does). `memory`
+ * must be NULL; `memory_size` bytes from address 0 must be valid. */
+#define RELEVO_OPT_BASE_ZERO (1u << 1)
 
 /* A zeroed relevo_config is valid: a 68000 without FPU, interpreter, no
  * memory, no host functions. */
@@ -246,7 +261,9 @@ typedef enum relevo_status {
     RELEVO_EXIT_PC_ZERO,    /* PC reached 0 (RELEVO_OPT_EXIT_ON_PC_ZERO) */
     RELEVO_STOPPED,         /* STOP: waiting for an interrupt */
     RELEVO_HOST_STOP,       /* relevo_request_stop() or RELEVO_TRAP_STOP */
-    RELEVO_HALTED           /* double bus fault: only a reset gets out */
+    RELEVO_HALTED,          /* double bus fault: only a reset gets out */
+    RELEVO_BAD_NESTING      /* called from a read or write host function:
+                               nothing ran */
 } relevo_status;
 
 /* Creates a CPU. The configuration is copied. Returns NULL if the
@@ -300,6 +317,10 @@ void relevo_request_stop(relevo_cpu *cpu);
  * what it changed, as a 68040 program flushes its caches. The interpreter
  * needs nothing. */
 void relevo_invalidate(relevo_cpu *cpu, uint32_t address, uint32_t size);
+
+/* Drops all translated code, as relevo_invalidate() over the whole address
+ * space (a host that changed much of its memory at once). */
+void relevo_invalidate_all(relevo_cpu *cpu);
 
 /* Memory accesses as the CPU does them (page table, address mask, host
  * functions), for use by host functions. `size` is 1, 2 or 4. */

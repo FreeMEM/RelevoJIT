@@ -1080,3 +1080,31 @@ Sin probar: el paso nuevo del CI con el Rust estable (aquí se compiló sin `std
 nightly de esta máquina no tiene clippy); `runbin` bajo `qemu-x86_64` (la glibc de esta máquina usa instrucciones
 que el TCG de QEMU no tiene). Windows, como antes.
 
+
+### 2026-11-22 — Lo que pide la caja Amiga (paso 1 de X7 de DashOS)
+
+Lo pidió el usuario por la sesión de DashOS (X7: la caja Amiga en x86 con RelevoJIT). Lo que S31 de DashOS
+(`docs/diseño/S31-revision-arquitectura.md`, sección 2) echaba en falta para ser el motor de la caja. Rama
+`motor-caja`, sin subir.
+
+- **Entrada anidada.** Una función de línea A o línea F puede llamar a `relevo_run()` otra vez: la caja ejecuta 68k
+  desde funciones nativas (ganchos de MUI e Intuition, `tc_TrapCode`), hasta 16 niveles. `Cpu::run` guarda lo que la
+  ejecución de fuera tiene a medias (presupuesto, `exit`/`exiting`, la instrucción en curso: `insn_pc`, `ir`, `ae_pc`,
+  `in_insn`, la traza, los ciclos del fallo, `in_group0`, `fault_size`) y lo repone al volver; los registros quedan
+  como los dejó la de dentro, y los repone el anfitrión. El bucle del JIT ya era seguro ante un vaciado dentro: solo
+  encadena si el número de vaciados no cambió. Desde `read` o `write` (dentro de un bloque traducido, o dentro de un
+  acceso del intérprete) no se entra: `RELEVO_BAD_NESTING`, sin ejecutar nada (`Cpu::in_block`, puesto alrededor de
+  `native::enter` y de las llamadas a `read` y `write`).
+- **Base 0** (`RELEVO_OPT_BASE_ZERO`): la memoria del 68k en la dirección 0 del anfitrión, con `memory` NULL. `Window`
+  guarda la dirección como número y hace los punteros con `with_exposed_provenance_mut` (con 0 vale). Sin la opción,
+  NULL con tamaño se sigue negando; con ella, `memory` tiene que ser NULL.
+- **`relevo_invalidate_all()`**: el vaciado entero (`jit_flush`), público.
+- **La carrera del aviso** (S31, hallazgo 10): el bucle del JIT limpiaba `attention` con una escritura y luego leía la
+  petición de parada y el nivel de interrupción; con el búfer de escrituras, el 0 podía llegar después del 1 de
+  `relevo_set_ipl()` y la interrupción esperar al fin del presupuesto. Ahora es un intercambio (`swap`, SeqCst: en x86,
+  `xchg`, que es barrera), y `relevo_set_ipl()` y `relevo_request_stop()` escriben el 1 con Release.
+
+Pruebas: `nested_run` (dos niveles, con los dos motores, dos vueltas para que la de fuera vaya traducida; la negativa
+desde `read`; `relevo_invalidate_all` y otra vuelta) y `base_zero` (solo las comprobaciones: en Linux no se puede
+poner memoria en la dirección 0; se probará con la caja en DashOS). `make test` bien; en DashOS x86, `make -C kernel
+prueba-x86 RELEVO_DIR=<este worktree>` bien (X7a: los 7 programas de `pruebas68k` con los dos motores).

@@ -48,7 +48,7 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 
 use crate::capi::relevo_code_memory;
 use crate::cpu::{Cpu, Fpu, Model, OPT_EXIT_ON_PC_ZERO, Res, SR_T1, SR_X, Status};
@@ -984,7 +984,11 @@ impl Cpu {
         // A jump to chain to the block at a PC: (site, pc, flushes then).
         let mut link: Option<(u32, u32, u64)> = None;
         while self.budget != 0 {
-            self.shared.attention.store(0, Relaxed);
+            // An exchange, not a store: a full barrier on x86, so the reads of
+            // the stop request and the IPL below cannot pass it. With a plain
+            // store, the 0 could reach memory after relevo_set_ipl()'s 1 and
+            // the new level wait for the end of the budget.
+            self.shared.attention.swap(0, SeqCst);
             if self.shared.stop_request.load(Relaxed) {
                 self.shared.stop_request.store(false, Relaxed);
                 return Ok(Status::HostStop);
@@ -1016,7 +1020,9 @@ impl Cpu {
                     j.stats.runs += 1;
                     let trampoline = j.mem.rx_addr(0);
                     let budget = self.budget;
+                    self.in_block = true;
                     let r = native::enter(self, trampoline, code);
+                    self.in_block = false;
                     self.count += budget - self.budget;
                     if self.jit_ccr != 0 {
                         self.jit_ccr_flush();

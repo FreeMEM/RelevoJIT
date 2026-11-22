@@ -535,3 +535,148 @@ void test_independent_cpus(void)
     relevo_destroy(a);
     relevo_destroy(b);
 }
+
+/* ---- Nested runs (relevo_run() from a line A function) ---- */
+
+typedef struct nest_ctx {
+    int depth, max_depth, returns, refused;
+    relevo_status inner[2];
+} nest_ctx;
+
+/* 0xA001 and 0xA003: run the 68k function at 0x2000 or 0x2100 with a return
+ * address that holds 0xA0FF, as an Amiga hook is called from native code;
+ * then put the registers back but D0, the result. 0xA0FF: the function
+ * returned. 0xA002: the end. */
+static relevo_trap_result nest_fn(void *ctx, relevo_cpu *cpu, uint16_t op)
+{
+    nest_ctx *n = ctx;
+    relevo_regs *r = relevo_get_regs(cpu);
+    if (op == 0xA0FF) {
+        n->returns++;
+        return RELEVO_TRAP_STOP;
+    }
+    if (op == 0xA002)
+        return RELEVO_TRAP_STOP;
+    if (op != 0xA001 && op != 0xA003)
+        return RELEVO_TRAP_EXCEPTION;
+    relevo_regs before = *r;
+    r->a[7] -= 4;
+    relevo_write(cpu, r->a[7], 0x3000, 4);
+    r->pc = op == 0xA001 ? 0x2000 : 0x2100;
+    if (++n->depth > n->max_depth)
+        n->max_depth = n->depth;
+    relevo_status st = relevo_run(cpu, 1000);
+    n->inner[op == 0xA003] = st;
+    n->depth--;
+    uint32_t d0 = r->d[0];
+    *r = before;
+    r->d[0] = d0;
+    return st == RELEVO_HOST_STOP ? RELEVO_TRAP_HANDLED : RELEVO_TRAP_EXCEPTION;
+}
+
+static relevo_cpu *nest_cpu;
+
+/* A host read that tries to run 68k code: refused, with either engine. */
+static uint32_t nest_read(void *ctx, uint32_t address, unsigned size)
+{
+    (void)address;
+    (void)size;
+    nest_ctx *n = ctx;
+    if (relevo_run(nest_cpu, 10) == RELEVO_BAD_NESTING)
+        n->refused++;
+    return 0x1234;
+}
+
+static relevo_cpu *make_engine(relevo_engine engine, unsigned options, const relevo_host *host)
+{
+    memset(mem, 0, sizeof mem);
+    relevo_config cfg = {0};
+    cfg.model = RELEVO_68020;
+    cfg.engine = engine;
+    cfg.memory = mem;
+    cfg.memory_size = sizeof mem;
+    cfg.options = options;
+    if (host)
+        cfg.host = *host;
+    return relevo_create(&cfg);
+}
+
+void test_nested_run(void)
+{
+    for (int e = 0; e < 2; e++) {
+        nest_ctx n = {0};
+        relevo_host host = {0};
+        host.ctx = &n;
+        host.line_a = nest_fn;
+        host.read = nest_read;
+        relevo_cpu *c = make_engine(e ? RELEVO_ENGINE_JIT : RELEVO_ENGINE_INTERP, 0, &host);
+        if (!c) {
+            CHECK(e == 1);   /* no JIT on this host */
+            continue;
+        }
+        nest_cpu = c;
+        /* Outer: D1 = 1; call 0x2000; D1 += 1; read a host page (a nested run
+         * from there is refused); stop. */
+        put16(0x1000, 0x7201);              /* moveq #1,d1 */
+        put16(0x1002, 0xA001);
+        put16(0x1004, 0x5281);              /* addq.l #1,d1 */
+        put16(0x1006, 0x2439); put32(0x1008, 0x00050000); /* move.l $50000,d2 */
+        put16(0x100C, 0xA002);
+        /* 0x2000: D0 = 42; call 0x2100 from here (two levels); rts. */
+        put16(0x2000, 0x702A);              /* moveq #42,d0 */
+        put16(0x2002, 0x7E07);              /* moveq #7,d7: clobbered, put back */
+        put16(0x2004, 0xA003);
+        put16(0x2006, 0x4E75);              /* rts */
+        /* 0x2100: D0 += 5; rts. */
+        put16(0x2100, 0x5A80);              /* addq.l #5,d0 */
+        put16(0x2102, 0x4E75);
+        put16(0x3000, 0xA0FF);
+        CHECK(relevo_map(c, 0x50000, 0x10000, RELEVO_PAGE_HOST) == 0);
+        relevo_regs *r = relevo_get_regs(c);
+        r->pc = 0x1000;
+        r->a[7] = 0x8000;
+        r->d[7] = 3;
+        /* Twice: the second time the outer code is translated (JIT). */
+        for (int pass = 0; pass < 2; pass++) {
+            r->pc = 0x1000;
+            CHECK_EQ(relevo_run(c, 100), RELEVO_HOST_STOP);
+            CHECK_EQ(r->pc, 0x100E);
+            CHECK_EQ(r->d[0], 47);
+            CHECK_EQ(r->d[1], 2);
+            CHECK_EQ(r->d[2], 0x1234);
+            CHECK_EQ(r->d[7], 3);
+            CHECK_EQ(r->a[7], 0x8000);
+        }
+        CHECK_EQ(n.max_depth, 2);
+        CHECK_EQ(n.returns, 4);
+        CHECK_EQ(n.inner[0], RELEVO_HOST_STOP);
+        CHECK_EQ(n.inner[1], RELEVO_HOST_STOP);
+        CHECK_EQ(n.refused, 2);
+        /* Dropping all translated code, and running again, gives the same. */
+        relevo_invalidate_all(c);
+        r->pc = 0x1000;
+        CHECK_EQ(relevo_run(c, 100), RELEVO_HOST_STOP);
+        CHECK_EQ(r->d[0], 47);
+        relevo_destroy(c);
+    }
+}
+
+/* RELEVO_OPT_BASE_ZERO: memory NULL with a size, and only with it. (The
+ * memory cannot be at address 0 in a test on Linux: only the checks.) */
+void test_base_zero(void)
+{
+    relevo_config cfg = {0};
+    cfg.model = RELEVO_68020;
+    cfg.memory_size = 0x10000;
+    cfg.options = RELEVO_OPT_BASE_ZERO;
+    relevo_cpu *c = relevo_create(&cfg);
+    CHECK(c != NULL);
+    CHECK(relevo_map(c, 0, 0x10000, RELEVO_PAGE_RAM) == 0);
+    CHECK(relevo_map(c, 0x10000, 0x10000, RELEVO_PAGE_RAM) == -1);
+    relevo_destroy(c);
+    cfg.options = 0;
+    CHECK(relevo_create(&cfg) == NULL);         /* NULL needs the option */
+    cfg.memory = mem;
+    cfg.options = RELEVO_OPT_BASE_ZERO;
+    CHECK(relevo_create(&cfg) == NULL);         /* the option needs NULL */
+}

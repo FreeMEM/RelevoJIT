@@ -23,6 +23,8 @@ pub const SR_T1: u16 = 0x8000;
 
 /// `RELEVO_OPT_EXIT_ON_PC_ZERO`
 pub const OPT_EXIT_ON_PC_ZERO: u32 = 1;
+/// `RELEVO_OPT_BASE_ZERO`
+pub const OPT_BASE_ZERO: u32 = 2;
 
 /// Exception vector numbers
 pub const VEC_BUS_ERROR: u32 = 2;
@@ -76,6 +78,26 @@ pub enum Status {
     Stopped,
     HostStop,
     Halted,
+    /// `run()` called where it cannot run: from a host function that runs
+    /// inside translated code (a read or write of a host page). Nothing ran.
+    BadNesting,
+}
+
+/// What a nested `run()` (one called from a line A or line F host function)
+/// saves of the run around it and puts back when it returns: that run is in
+/// the middle of the line A or line F instruction.
+struct Outer {
+    budget: u64,
+    exit: Status,
+    exiting: bool,
+    insn_pc: u32,
+    ir: u16,
+    ae_pc: u32,
+    in_insn: bool,
+    trace_pending: bool,
+    fault_cycles: i32,
+    in_group0: bool,
+    fault_size: u32,
 }
 
 /// An FPU register, as `relevo_fpreg`.
@@ -242,6 +264,13 @@ pub struct Cpu {
 
     /// The JIT engine, if this CPU runs it
     pub jit: Option<Box<Jit>>,
+
+    /// How many `run()` are in progress: more than one when a host function
+    /// (line A or line F) runs 68k code (see `run()`).
+    pub depth: u32,
+    /// While translated code runs (host page accesses come from inside it):
+    /// `run()` cannot be entered then.
+    pub in_block: bool,
 }
 
 impl Cpu {
@@ -296,6 +325,8 @@ impl Cpu {
             prev_ipl: 0,
             table,
             jit: None,
+            depth: 0,
+            in_block: false,
         };
         if cfg.memory_size != 0 {
             c.mem.map(0, cfg.memory_size, crate::window::PAGE_RAM);
@@ -417,10 +448,55 @@ impl Cpu {
 
     /// Runs until `budget` instructions have executed or another reason to
     /// stop comes up.
+    ///
+    /// It can be entered again from a line A or line F host function (the
+    /// host runs 68k code from a native function: a hook, a callback): the
+    /// inner run starts from the registers as they are, and when it returns,
+    /// what the outer run had in progress (its budget, the instruction it
+    /// was in) is put back; the registers stay as the inner run left them,
+    /// for the host to restore. A line A, line F or `relevo_request_stop()`
+    /// stop ends the innermost run. From a read or write host function
+    /// (called from inside translated code) it does not run: BadNesting.
     pub fn run(&mut self, budget: u64) -> Status {
+        if self.in_block {
+            return Status::BadNesting;
+        }
         if self.halted {
             return Status::Halted;
         }
+        let outer = (self.depth > 0).then(|| Outer {
+            budget: self.budget,
+            exit: self.exit,
+            exiting: self.exiting,
+            insn_pc: self.insn_pc,
+            ir: self.ir,
+            ae_pc: self.ae_pc,
+            in_insn: self.in_insn,
+            trace_pending: self.trace_pending,
+            fault_cycles: self.fault_cycles,
+            in_group0: self.in_group0,
+            fault_size: self.fault_size,
+        });
+        self.depth += 1;
+        let st = self.run_here(budget);
+        self.depth -= 1;
+        if let Some(o) = outer {
+            self.budget = o.budget;
+            self.exit = o.exit;
+            self.exiting = o.exiting;
+            self.insn_pc = o.insn_pc;
+            self.ir = o.ir;
+            self.ae_pc = o.ae_pc;
+            self.in_insn = o.in_insn;
+            self.trace_pending = o.trace_pending;
+            self.fault_cycles = o.fault_cycles;
+            self.in_group0 = o.in_group0;
+            self.fault_size = o.fault_size;
+        }
+        st
+    }
+
+    fn run_here(&mut self, budget: u64) -> Status {
         self.budget = budget;
         self.exiting = false;
         loop {

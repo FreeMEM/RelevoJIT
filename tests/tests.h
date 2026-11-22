@@ -18,6 +18,8 @@
     X(illegal_exception_68000)  \
     X(illegal_exception_68010)  \
     X(line_a_host)              \
+    X(nested_run)               \
+    X(base_zero)                \
     X(line_f_host_stop)         \
     X(request_stop)             \
     X(independent_cpus)         \

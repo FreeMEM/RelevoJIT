@@ -39,7 +39,10 @@ pub fn direct_read(kind: u8) -> bool {
 }
 
 pub struct Window {
-    base: *mut u8,
+    /// The address of the block (0 with RELEVO_OPT_BASE_ZERO: the 68k
+    /// address is the host address). Pointers are made from it with
+    /// `with_exposed_provenance_mut`, which allows an address of 0.
+    base: usize,
     size: u64,
     pages: Box<[u8; PAGE_COUNT]>,
 }
@@ -52,11 +55,13 @@ impl Window {
     /// Unless `size` is 0, `base` must be valid for reads and writes of
     /// `size` bytes for as long as the window lives (the host's promise in
     /// `relevo_config`). Others (the host) may access the memory too, but not
-    /// while a method of the window runs.
+    /// while a method of the window runs. `base` may be null with a size
+    /// (RELEVO_OPT_BASE_ZERO): then the host's addresses 0 to `size` are the
+    /// block.
     pub unsafe fn new(base: *mut u8, size: u64) -> Window {
         let pages = vec![PAGE_NONE; PAGE_COUNT].into_boxed_slice();
         Window {
-            base,
+            base: base.expose_provenance(),
             size,
             pages: pages.try_into().expect("PAGE_COUNT entries"),
         }
@@ -74,7 +79,7 @@ impl Window {
         {
             return false;
         }
-        if (kind == PAGE_RAM || kind == PAGE_ROM) && (self.base.is_null() || end > self.size) {
+        if (kind == PAGE_RAM || kind == PAGE_ROM) && end > self.size {
             return false;
         }
         let first = (address >> PAGE_SHIFT) as usize;
@@ -106,10 +111,10 @@ impl Window {
     }
 
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-    /// The start of the memory block (null if none): translated code
-    /// addresses the 68k memory from it.
+    /// The start of the memory block (null if none, or with a base of 0):
+    /// translated code addresses the 68k memory from it.
     pub fn base(&self) -> *mut u8 {
-        self.base
+        core::ptr::with_exposed_provenance_mut(self.base)
     }
 
     /// The kind of the page of the masked address `a`.
@@ -121,9 +126,10 @@ impl Window {
     #[inline(always)]
     fn ptr(&self, a: u32, size: u32) -> *mut u8 {
         debug_assert!(u64::from(a) + u64::from(size) <= self.size);
-        // SAFETY: callers only get here for a RAM or ROM page and an access
-        // that does not leave it, which the invariant puts inside the block.
-        unsafe { self.base.add(a as usize) }
+        // Callers only get here for a RAM or ROM page and an access that does
+        // not leave it, which the invariant puts inside the block: the
+        // pointer is valid for that access.
+        core::ptr::with_exposed_provenance_mut(self.base + a as usize)
     }
 
     /// A byte from a RAM or ROM page; None for other pages.
