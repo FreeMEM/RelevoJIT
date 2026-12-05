@@ -25,6 +25,8 @@ pub const SR_T1: u16 = 0x8000;
 pub const OPT_EXIT_ON_PC_ZERO: u32 = 1;
 /// `RELEVO_OPT_BASE_ZERO`
 pub const OPT_BASE_ZERO: u32 = 2;
+/// `RELEVO_OPT_FPSP`
+pub const OPT_FPSP: u32 = 4;
 
 /// Exception vector numbers
 pub const VEC_BUS_ERROR: u32 = 2;

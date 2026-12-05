@@ -175,6 +175,12 @@ typedef struct relevo_code_memory {
  * address space, as an Amiga emulator in its own process does). `memory`
  * must be NULL; `memory_size` bytes from address 0 must be valid. */
 #define RELEVO_OPT_BASE_ZERO (1u << 1)
+/* The FPU of a 68040 or 68060 also executes what the chip leaves to
+ * software (the transcendental functions, FMOVECR, FGETEXP, FGETMAN, FMOD,
+ * FREM, FSCALE, FSGLMUL, FSGLDIV, FINT and FINTRZ; FScc, FDBcc and FTRAPcc
+ * on the 68060), as the FPSP of 68040.library or 68060.library does on an
+ * Amiga, instead of taking line F. Off by default. */
+#define RELEVO_OPT_FPSP (1u << 2)
 
 /* A zeroed relevo_config is valid: a 68000 without FPU, interpreter, no
  * memory, no host functions. */

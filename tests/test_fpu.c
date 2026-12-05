@@ -649,6 +649,9 @@ static uint32_t get32(uint32_t a)
 }
 
 /* A CPU of `model` with `fpu`, supervisor mode, at CODE. */
+/* relevo_config.options of the next start() (RELEVO_OPT_FPSP) */
+static unsigned start_options;
+
 static void start(relevo_model model, relevo_fpu fpu, const uint16_t *code,
                   size_t n)
 {
@@ -656,6 +659,7 @@ static void start(relevo_model model, relevo_fpu fpu, const uint16_t *code,
     relevo_config cfg = {0};
     cfg.model = model;
     cfg.fpu = fpu;
+    cfg.options = start_options;
     cfg.memory = mem;
     cfg.memory_size = sizeof mem;
     cpu = relevo_create(&cfg);
@@ -1113,6 +1117,33 @@ void test_fpu_models(void)
     CHECK_EQ(r->fp[2].mantissa, 0);             /* sin 0 */
     CHECK_EQ(r->fp[1].sign_exponent, 0x3FFF);   /* cos 0 */
     done();
+
+    /* With RELEVO_OPT_FPSP the 68040 runs FMOVECR, FSIN and FINTRZ, and the
+     * 68060 FScc, as 68040.library and 68060.library do on an Amiga */
+    start_options = RELEVO_OPT_FPSP;
+    START(RELEVO_68040, RELEVO_FPU_INTERNAL,
+          0xF200, 0x5E32,                       /* fmovecr #$32,fp4 (1.0) */
+          0xF200, 0x008E,                       /* fsin.x fp0,fp1 */
+          0xF200, 0x0083);                      /* fintrz.x fp0,fp1 */
+    step();
+    CHECK_EQ(r->fp[4].sign_exponent, 0x3FFF);
+    CHECK_EQ(r->fp[4].mantissa, 1ull << 63);
+    r->fp[0] = X(0, 0);
+    step();
+    CHECK_EQ(r->fp[1].mantissa, 0);             /* sin 0 */
+    CHECK_EQ(r->pc, CODE + 8);
+    r->fp[0] = X(0x4000, 0xE000000000000000ull); /* 3.5 */
+    step();
+    CHECK_EQ(r->fp[1].sign_exponent, 0x4000);   /* 3 */
+    CHECK_EQ(r->fp[1].mantissa, 0xC000000000000000ull);
+    done();
+    START(RELEVO_68060, RELEVO_FPU_INTERNAL,
+          0xF240, 0x0012);                      /* fsgt d0 */
+    r->d[0] = 0x12345600;
+    step();
+    CHECK_EQ(r->pc, CODE + 4);
+    done();
+    start_options = 0;
 
     /* No FPU: line F */
     START(RELEVO_68020, RELEVO_FPU_NONE, 0xF200, 0x003A);
