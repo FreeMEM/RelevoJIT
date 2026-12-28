@@ -35,7 +35,7 @@
 
 use super::control::op_line_f;
 use super::{OpTable, SZ_B, SZ_L, SZ_W, sext, sz_mask};
-use crate::cpu::{ACC_DATA, ACC_PROG, Cpu, Fpu, Model, Res, VEC_FORMAT_ERROR, VEC_TRAPV};
+use crate::cpu::{ACC_DATA, ACC_PROG, Cpu, Fpu, Model, OPT_FPSP, Res, VEC_FORMAT_ERROR, VEC_TRAPV};
 use crate::fpx::{self, Env, Fpx, Func};
 
 const VEC_FP_BSUN: u32 = 48;
@@ -66,6 +66,12 @@ impl Cpu {
 
     fn internal_fpu(&self) -> bool {
         self.fpu == Fpu::Internal
+    }
+
+    /// The FPU of the 68040 or 68060 without RELEVO_OPT_FPSP: what the chip
+    /// leaves to software takes line F.
+    fn soft_fpu(&self) -> bool {
+        self.internal_fpu() && self.options & OPT_FPSP == 0
     }
 
     /// An encoding this FPU does not execute: line F, as if the instruction
@@ -452,7 +458,7 @@ fn op_arith(c: &mut Cpu, op: u16, cmd: u32) -> Res {
     if from_ea && spec == 7 {
         // FMOVECR
         let mut e = c.fpu_env();
-        let v = if c.internal_fpu() || op & 0x3F != 0 {
+        let v = if c.soft_fpu() || op & 0x3F != 0 {
             None
         } else {
             fpx::constant(&mut e, m)
@@ -482,7 +488,7 @@ fn op_arith(c: &mut Cpu, op: u16, cmd: u32) -> Res {
     let info = opmode_info(base);
     if info.kind == Kind::None
         || (from_ea && !src_valid(mode, reg, spec))
-        || (c.internal_fpu()
+        || (c.soft_fpu()
             && info.soft040 != 0
             && (c.model == Model::M68040 || info.soft040 == 2))
     {
@@ -908,7 +914,7 @@ fn op_fbcc(c: &mut Cpu, op: u16) -> Res {
 fn op_fcc_misc(c: &mut Cpu, op: u16) -> Res {
     let mode = u32::from((op >> 3) & 7);
     let reg = u32::from(op & 7);
-    if c.model == Model::M68060 || (mode == 7 && reg > 4) {
+    if (c.model == Model::M68060 && c.soft_fpu()) || (mode == 7 && reg > 4) {
         return c.fline(op);
     }
     let ext = c.fetch16()?;

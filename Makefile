@@ -36,7 +36,7 @@ DEPFLAGS = -MMD -MP
 # --release --crate-type staticlib -- --print native-static-libs). The
 # Windows list (MSYS2, windows-gnu) has not been tried.
 ifeq ($(OS),Windows_NT)
-LDLIBS := -lm -lkernel32 -ladvapi32 -lntdll -luserenv -lws2_32 -ldbghelp
+LDLIBS := -lm -lkernel32 -ladvapi32 -lntdll -lsynchronization -luserenv -lws2_32 -ldbghelp
 else
 LDLIBS := -lm -lgcc_s -lutil -lrt -lpthread -ldl -lc
 endif

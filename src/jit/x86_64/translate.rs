@@ -2238,12 +2238,12 @@ impl Tr {
         // Registers, by order of first use.
         let mut next = 0;
         for i in ins {
-            for r in 0..16 {
-                if i.regs & (1 << r) != 0 && self.host[r] < 0 {
+            for (r, host) in self.host.iter_mut().enumerate() {
+                if i.regs & (1 << r) != 0 && *host < 0 {
                     if next >= HOST_REGS {
                         return None; // the block former keeps to 9
                     }
-                    self.host[r] = HOST_POOL[next];
+                    *host = HOST_POOL[next];
                     next += 1;
                 }
             }

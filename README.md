@@ -88,6 +88,12 @@ every host.
 Interrupts come from the host with `relevo_set_ipl()`; `relevo_cycles()` gives the 68000 clock cycles spent so
 far. Unmapped pages (`RELEVO_PAGE_NONE`) give the CPU a bus error.
 
+A line A or line F host function may run 68k code itself by calling `relevo_run()` again (a nested run, as an Amiga
+emulator calls a hook or a callback from native code): the run around it is put back when it returns, and
+`RELEVO_TRAP_STOP` or `relevo_request_stop()` end the innermost one. With `RELEVO_OPT_BASE_ZERO` (and `memory` NULL)
+the 68k memory is at the host's own address 0: the 68k address is the host address. `relevo_invalidate_all()` drops
+all translated code at once.
+
 ## License
 
 Mozilla Public License 2.0. See `LICENSE`.

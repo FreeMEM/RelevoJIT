@@ -21,9 +21,9 @@ use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_uint, c_void};
 use core::mem::{align_of, offset_of, size_of};
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Relaxed, Release};
 
-use crate::cpu::{Config, Cpu, FpReg, Fpu, Model, Regs, Shared, Status};
+use crate::cpu::{Config, Cpu, FpReg, Fpu, Model, OPT_BASE_ZERO, Regs, Shared, Status};
 use crate::window::Window;
 
 // ---- Types ---------------------------------------------------------------
@@ -267,20 +267,28 @@ impl Cpu {
     }
 
     /// A read of a host page; 0 without a read function.
+    /// A read of a host page; 0 without a read function. While it runs,
+    /// `run()` cannot be entered (as from inside translated code), with
+    /// either engine.
     pub fn host_read(&mut self, address: u32, size: u32) -> u32 {
         let Some(f) = self.host.read else { return 0 };
         let ctx = self.host.ctx;
+        let inside = core::mem::replace(&mut self.in_block, true);
         self.escape();
         // SAFETY: a function the host gave, called as relevo.h says.
-        unsafe { f(ctx, address, size) }
+        let v = unsafe { f(ctx, address, size) };
+        self.in_block = inside;
+        v
     }
 
     pub fn host_write(&mut self, address: u32, value: u32, size: u32) {
         let Some(f) = self.host.write else { return };
         let ctx = self.host.ctx;
+        let inside = core::mem::replace(&mut self.in_block, true);
         self.escape();
         // SAFETY: as host_read().
-        unsafe { f(ctx, address, value, size) }
+        unsafe { f(ctx, address, value, size) };
+        self.in_block = inside;
     }
 
     /// Line A (`line_f` false) or line F; `Exception` without a function.
@@ -366,7 +374,10 @@ fn config_valid(cfg: &relevo_config) -> Option<(Model, Fpu)> {
     if cfg.memory_size as u64 % RELEVO_PAGE_SIZE != 0 || cfg.memory_size as u64 > 1 << 32 {
         return None;
     }
-    if cfg.memory_size != 0 && cfg.memory.is_null() {
+    // With a base of 0 the block is at the host's address 0 (memory NULL);
+    // without it, a block with a size needs its address.
+    let base_zero = cfg.options & OPT_BASE_ZERO != 0;
+    if base_zero != cfg.memory.is_null() && (base_zero || cfg.memory_size != 0) {
         return None;
     }
     let fpu_ok = match cfg.fpu {
@@ -528,7 +539,8 @@ pub unsafe extern "C" fn relevo_set_ipl(cpu: *mut relevo_cpu, level: c_uint) {
     // SAFETY: the caller's promise; only the shared part is touched.
     let shared = unsafe { &(*cpu).shared };
     shared.ipl.store(level & 7, Relaxed);
-    shared.attention.store(1, Relaxed);
+    // After the level (Release): whoever sees the 1 sees the level too.
+    shared.attention.store(1, Release);
 }
 
 /// # Safety
@@ -539,7 +551,7 @@ pub unsafe extern "C" fn relevo_request_stop(cpu: *mut relevo_cpu) {
     // SAFETY: the caller's promise; only the shared part is touched.
     let shared = unsafe { &(*cpu).shared };
     shared.stop_request.store(true, Relaxed);
-    shared.attention.store(1, Relaxed);
+    shared.attention.store(1, Release);
 }
 
 /// # Safety
@@ -549,6 +561,15 @@ pub unsafe extern "C" fn relevo_request_stop(cpu: *mut relevo_cpu) {
 pub unsafe extern "C" fn relevo_invalidate(cpu: *mut relevo_cpu, address: u32, size: u32) {
     // SAFETY: the caller's promise.
     unsafe { cpu_mut(cpu) }.invalidate(address, size);
+}
+
+/// # Safety
+///
+/// See `relevo_map()`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn relevo_invalidate_all(cpu: *mut relevo_cpu) {
+    // SAFETY: the caller's promise.
+    unsafe { cpu_mut(cpu) }.jit_flush();
 }
 
 /// # Safety
