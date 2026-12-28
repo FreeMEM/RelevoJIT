@@ -466,7 +466,7 @@ impl Cpu {
         if self.halted {
             return Status::Halted;
         }
-        let outer = (self.depth > 0).then(|| Outer {
+        let outer = (self.depth > 0).then_some(Outer {
             budget: self.budget,
             exit: self.exit,
             exiting: self.exiting,
